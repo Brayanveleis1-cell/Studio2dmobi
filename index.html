@@ -43,7 +43,7 @@ button.on{border-color:#ffd34d;background:#3d477a}
 <style>#tools{display:grid;grid-template-columns:repeat(6,1fr);gap:4px;padding:6px}#tools button{padding:4px 0;font-size:10px;overflow:hidden;white-space:pre-line;line-height:1.3}#tools[hidden]{display:none}</style>
 <dialog id="dlg"><p>Copie para compartilhar, ou cole um código aqui e toque em Carregar.</p><textarea id="code" rows="5"></textarea><p id="msg"></p><div><button id="copy">Copiar</button><button id="load">Carregar</button><button id="demo">Exemplo</button><button id="close">Fechar</button></div></dialog>
 <style>dialog{margin:auto;width:90%;max-width:420px;border:0;border-radius:14px;padding:16px;background:#222a4a;color:#fff}textarea{width:100%;margin:10px 0;-webkit-user-select:text;user-select:text;font:12px monospace}dialog div{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}</style>
-<dialog id="gal"><p><b>🌍 Galeria</b></p><input id="nome" maxlength="30" placeholder="Nome do seu jogo"><div><button id="post">Postar meu jogo</button><button id="gclose">Fechar</button></div><p id="gmsg"></p><ul id="list"></ul><button id="more" hidden>Carregar mais</button></dialog>
+<dialog id="gal"><p><b>🌍 Galeria</b></p><input id="nome" maxlength="30" placeholder="Nome do seu jogo"><label style="display:block;margin:6px 0;font-size:13px">📷 Foto da prévia (opcional)<input id="arq" type="file" accept="image/*" style="display:block;width:100%;margin-top:4px"></label><div><button id="post">Postar meu jogo</button><button id="gclose">Fechar</button></div><p id="gmsg"></p><ul id="list"></ul><button id="more" hidden>Carregar mais</button></dialog>
 <style>#gal{max-height:85dvh;overflow-y:auto}#nome{width:100%;margin-top:10px;padding:10px;font:16px system-ui;border-radius:10px;border:0;-webkit-user-select:text;user-select:text}#list{list-style:none;margin-top:8px}#list li{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid #ffffff22}#list span{flex:1;overflow-wrap:anywhere}#gmsg{margin-top:8px}</style>
 <dialog id="ai"><p><b>🤖 Robô ajudante</b></p><div id="chat"></div><div id="chips"><button>Cria uma fase fácil</button><button>Cria um RPG com chefão</button><button>Verifica minha fase</button><button>Me dá uma ideia</button></div><form id="aiform"><input id="q" placeholder="Peça algo..." autocomplete="off"><button>Enviar</button></form><div><button id="aiclose">Fechar</button></div></dialog>
 <style>#chat{height:32dvh;overflow-y:auto;margin:8px 0}#chat p{padding:8px 10px;border-radius:12px;margin:6px 0;background:#3d477a;margin-right:24px}#chat p.eu{background:#1f8a4c;margin:6px 0 6px 40px}#chips{flex-wrap:wrap}#chips button{font-size:12px;padding:6px 8px}#aiform{display:flex;gap:6px;margin-top:8px}#q{flex:1;min-width:0;padding:8px;font:16px system-ui;border:0;border-radius:10px;-webkit-user-select:text;user-select:text}</style>
@@ -484,14 +484,40 @@ const API='https://firestore.googleapis.com/v1/projects/studio2d-18227/databases
 const API_KEY='AIzaSyCVqVSq9mL_XXGTnr2orOjFkpoHi8E-cxE'; // chave pública do app web; quem protege são as regras do banco
 let mine=null,nextPage='',posts=[],lastPost=0,busy=false;
 const gmsg=t=>$('gmsg').textContent=t;
+// prévia: a foto é diminuída antes de enviar
+async function previa(){const f=$('arq').files[0];if(!f)return '';const url=URL.createObjectURL(f);
+try{const im=new Image();await new Promise((ok,no)=>{im.onload=ok;im.onerror=no;im.src=url});
+const k=Math.min(1,320/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');c.width=Math.max(1,Math.round(im.naturalWidth*k));c.height=Math.max(1,Math.round(im.naturalHeight*k));c.getContext('2d').drawImage(im,0,0,c.width,c.height);return c.toDataURL('image/jpeg',.6)}
+finally{URL.revokeObjectURL(url)}}
+const foto=t=>/^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(t||'')?t:'';
+// conta anônima: só quem postou consegue atualizar o próprio jogo
+const conta=()=>{try{return JSON.parse(localStorage.getItem('studio2d_conta'))}catch(e){return null}};
+async function entrar(){const c=conta();
+const r=c?await fetch('https://securetoken.googleapis.com/v1/token?key='+API_KEY,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'grant_type=refresh_token&refresh_token='+encodeURIComponent(c.r)})
+:await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signUp?key='+API_KEY,{method:'POST',headers:{'Content-Type':'application/json'},body:'{"returnSecureToken":true}'});
+if(!r.ok)throw r.status;const j=await r.json(),n={r:j.refreshToken||j.refresh_token,u:j.localId||j.user_id};
+try{localStorage.setItem('studio2d_conta',JSON.stringify(n))}catch(e){}return{token:j.idToken||j.id_token,uid:n.u}}
+const ha=iso=>{const m=Math.floor((Date.now()-Date.parse(iso))/60000);return m<1?'agora':m<60?'há '+m+' min':m<1440?'há '+Math.floor(m/60)+' h':'há '+Math.floor(m/1440)+' d'};
+async function atualizar(p){if(busy)return;if(levels.some(l=>!l.includes('p')||!l.includes('f')))return gmsg('Toda fase precisa de Início e Chegada.');
+const nome=($('nome').value.trim()||p.nome).slice(0,30);
+if(!confirm('Trocar "'+p.nome+'" pelo jogo que está no seu editor agora?'))return;
+busy=true;gmsg('Atualizando...');
+try{const img=await previa().catch(()=>{throw 'arquivo'}),eu=await entrar(),extra=img?{previa:{stringValue:img}}:{},m=['nome','codigo','dono',...Object.keys(extra)].map(k=>'updateMask.fieldPaths='+k).join('&');
+const r=await fetch(API+'/'+p.id+'?'+m+'&currentDocument.exists=true&key='+API_KEY,{method:'PATCH',headers:{'Content-Type':'application/json',Authorization:'Bearer '+eu.token},body:JSON.stringify({fields:{nome:{stringValue:nome},codigo:{stringValue:pack()},dono:{stringValue:eu.uid},...extra}})});if(!r.ok)throw r.status;
+$('nome').value='';$('arq').value='';await loadPosts();gmsg('Atualizado! 🎉')}
+catch(e){gmsg(e==='arquivo'?'Não consegui abrir essa foto. Tente outra.':'Não deu para atualizar'+(typeof e==='number'?' (erro '+e+')':'. Confira a internet.'))}
+busy=false}
 async function loadPosts(more){gmsg('Carregando...');
 try{const r=await fetch(API+'?pageSize=50&key='+API_KEY+(more&&nextPage?'&pageToken='+encodeURIComponent(nextPage):''));if(!r.ok)throw r.status;
 const j=await r.json();nextPage=j.nextPageToken||'';
-const got=(j.documents||[]).map(d=>({nome:d.fields?.nome?.stringValue||'Sem nome',data:parse(d.fields?.codigo?.stringValue),t:d.createTime})).filter(p=>p.data&&p.data.levels.every(l=>l.includes('p')&&l.includes('f')));
+const got=(j.documents||[]).map(d=>({nome:d.fields?.nome?.stringValue||'Sem nome',data:parse(d.fields?.codigo?.stringValue),t:d.createTime,up:d.updateTime,id:d.name?.split('/').pop(),dono:d.fields?.dono?.stringValue,img:foto(d.fields?.previa?.stringValue)})).filter(p=>p.data&&p.data.levels.every(l=>l.includes('p')&&l.includes('f')));
 posts=(more?posts.concat(got):got).sort((a,b)=>b.t.localeCompare(a.t));showPosts();gmsg(posts.length?'':'Ninguém postou ainda. Seja o primeiro!')}
 catch(e){gmsg('Não consegui carregar a galeria'+(typeof e==='number'?' (erro '+e+')':'. Confira a internet.'))}}
 function showPosts(){$('list').textContent='';for(const p of posts){const li=document.createElement('li'),s=document.createElement('span'),b=document.createElement('button');
-const n=p.data.levels.length;s.textContent=p.nome+' · '+n+(n>1?' fases':' fase');b.textContent='▶';b.onclick=()=>visit(p);li.append(s,b);$('list').append(li)}$('more').hidden=!nextPage}
+const n=p.data.levels.length;s.textContent=p.nome+' · '+n+(n>1?' fases':' fase');b.textContent='▶';b.onclick=()=>visit(p);li.append(s,b);
+if(p.img){const i=new Image();i.src=p.img;i.alt='Prévia';i.style.cssText='display:block;width:100%;max-height:150px;object-fit:contain;border-radius:8px';li.style.flexWrap='wrap';li.prepend(i)}
+if(p.up&&Date.parse(p.up)-Date.parse(p.t)>1000){const i=document.createElement('small');i.textContent=' · atualizado '+ha(p.up);i.style.opacity=.7;s.append(i)}
+if(p.dono&&p.dono===conta()?.u){const a=document.createElement('button');a.textContent='🔄 Atualizar';a.onclick=()=>atualizar(p);li.append(a)}$('list').append(li)}$('more').hidden=!nextPage}
 // joga o jogo de outra pessoa sem apagar o seu
 function visit(p){mine={levels,hero,cur};use({levels:p.data.levels,hero:p.data.hero});go(0);$('gal').close();$('play').onclick()}
 $('world').onclick=()=>{$('gal').showModal();loadPosts()};
@@ -502,9 +528,12 @@ if(busy)return;if(!nome)return gmsg('Escreva um nome para o jogo.');
 if(levels.some(l=>!l.includes('p')||!l.includes('f')))return gmsg('Toda fase precisa de Início e Chegada.');
 if(Date.now()-lastPost<30000)return gmsg('Espere um pouco para postar de novo.');
 busy=true;gmsg('Postando...');
-try{const r=await fetch(API+'?key='+API_KEY,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fields:{nome:{stringValue:nome.slice(0,30)},codigo:{stringValue:pack()}}})});if(!r.ok)throw r.status;
-lastPost=Date.now();$('nome').value='';await loadPosts();gmsg('Postado! 🎉')}
-catch(e){gmsg('Não deu para postar'+(typeof e==='number'?' (erro '+e+')':'. Confira a internet.'))}
+try{const img=await previa().catch(()=>{throw 'arquivo'}),eu=await entrar().catch(()=>null),fields={nome:{stringValue:nome.slice(0,30)},codigo:{stringValue:pack()}},headers={'Content-Type':'application/json'};
+if(img)fields.previa={stringValue:img};
+if(eu){fields.dono={stringValue:eu.uid};headers.Authorization='Bearer '+eu.token}
+const r=await fetch(API+'?key='+API_KEY,{method:'POST',headers,body:JSON.stringify({fields})});if(!r.ok)throw r.status;
+lastPost=Date.now();$('nome').value='';$('arq').value='';await loadPosts();gmsg('Postado! 🎉')}
+catch(e){gmsg(e==='arquivo'?'Não consegui abrir essa foto. Tente outra.':'Não deu para postar'+(typeof e==='number'?' (erro '+e+')':'. Confira a internet.'))}
 busy=false};
 // ===== Robô ajudante (regras programadas, funciona sem internet) =====
 const rnd=(a,b)=>a+Math.floor(Math.random()*(b-a+1)),pick=l=>l[rnd(0,l.length-1)];
